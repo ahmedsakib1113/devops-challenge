@@ -124,6 +124,7 @@ jobs:
             }
           }
           T
+          export TF_VAR_ami_id=
           show() { grep -E '^  # |^Plan|No changes|~ user_data|~ tags |forces|Error' || true; }
           terraform init -no-color >/dev/null
           set -x
