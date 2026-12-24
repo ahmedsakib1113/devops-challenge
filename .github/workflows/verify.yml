@@ -113,6 +113,7 @@ jobs:
           rm -rf /tmp/mock; cp -r "$GITHUB_WORKSPACE" /tmp/mock; cd /tmp/mock/intern-task-terraform/terraform
           rm -rf .terraform .terraform.lock.hcl
           sed -i 's/version = "~> 6.0"/version = "6.0.0"/' versions.tf
+          sed -i 's/encrypted = true/encrypted   = true\n    volume_size = 8/' main.tf
           pip install -q 'moto[server]'
           moto_server -p 5555 >/tmp/out/moto.log 2>&1 &
           sleep 5
