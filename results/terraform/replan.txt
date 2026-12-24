@@ -1,0 +1,54 @@
++ terraform apply -no-color -auto-approve
++ tail -12
+aws_route_table_association.public: Creating...
+aws_route_table_association.public: Creation complete after 0s [id=rtbassoc-38dede613b401c7f7]
+aws_instance.app: Creating...
+aws_instance.app: Still creating... [00m10s elapsed]
+aws_instance.app: Creation complete after 10s [id=i-afc9df59f27fbceaa]
+
+Apply complete! Resources: 11 added, 0 changed, 0 destroyed.
+
+Outputs:
+
+app_port = 8080
+public_ip = "54.214.1.47"
++ : 'plan with nothing changed'
++ terraform plan -no-color
++ grep -E '^  # |^Plan|No changes|^ +[-+~] '
+  ~ update in-place
+  # aws_instance.app will be updated in-place
+  ~ resource "aws_instance" "app" {
+      ~ vpc_security_group_ids               = [
+          + "sg-797dd228623188892",
+Plan: 0 to add, 1 to change, 0 to destroy.
++ : 'unrelated change'
++ terraform plan -no-color -var 'tags={Changed="yes"}'
++ show
++ grep -E '^  # |^Plan|No changes|~ user_data|~ tags |forces|Error'
+  # aws_instance.app will be updated in-place
+      ~ tags                                 = {
+  # aws_internet_gateway.this will be updated in-place
+      ~ tags     = {
+  # aws_route_table.public will be updated in-place
+      ~ tags             = {
+  # aws_security_group.app will be updated in-place
+      ~ tags                   = {
+  # aws_subnet.public will be updated in-place
+      ~ tags                                           = {
+  # aws_vpc.this will be updated in-place
+      ~ tags                                 = {
+Plan: 0 to add, 6 to change, 0 to destroy.
++ : 'user_data change'
++ terraform plan -no-color -var admin_user=other
++ show
++ grep -E '^  # |^Plan|No changes|~ user_data|~ tags |forces|Error'
+  # aws_instance.app will be updated in-place
+Plan: 0 to add, 1 to change, 0 to destroy.
++ : 'same user_data change without ignore_changes'
++ sed -i 's/ignore_changes = \[user_data\]/ignore_changes = []/' main.tf
++ terraform plan -no-color -var admin_user=other
++ show
++ grep -E '^  # |^Plan|No changes|~ user_data|~ tags |forces|Error'
+  # aws_instance.app will be updated in-place
+      ~ user_data                            = <<-EOT
+Plan: 0 to add, 1 to change, 0 to destroy.
