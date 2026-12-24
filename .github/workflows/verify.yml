@@ -1,0 +1,161 @@
+name: verify
+
+on:
+  push:
+    branches: [verify]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and deploy to kind
+        working-directory: intern-task-app
+        shell: bash
+        run: |
+          mkdir -p /tmp/out
+          exec > >(tee /tmp/out/app.txt) 2>&1
+          set -x
+          docker build -t intern-task-app:local .
+          command -v kind || go install sigs.k8s.io/kind@v0.30.0
+          export PATH=$PATH:$(go env GOPATH)/bin
+          kind create cluster --name intern-task
+          kind load docker-image intern-task-app:local --name intern-task
+          kubectl apply -f k8s/
+          kubectl rollout status deployment/intern-task-app --timeout=60s
+          kubectl get pods,svc,endpoints -o wide
+          kubectl port-forward svc/intern-task-app 8080:80 &
+          sleep 3
+          curl -sf localhost:8080/healthz
+          curl -sf localhost:8080/
+          kubectl exec deploy/intern-task-app -- id
+          sleep 30
+          kubectl get pods
+          time kubectl delete pod -l app=intern-task-app --wait
+          kubectl rollout status deployment/intern-task-app --timeout=60s
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app
+          path: /tmp/out
+
+  terraform:
+    runs-on: ubuntu-latest
+    env:
+      AWS_ACCESS_KEY_ID: fake
+      AWS_SECRET_ACCESS_KEY: fake
+      AWS_DEFAULT_REGION: us-east-1
+      TF_VAR_ssh_cidr: 203.0.113.10/32
+      TF_IN_AUTOMATION: "1"
+    defaults:
+      run:
+        shell: bash
+        working-directory: intern-task-terraform/terraform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.12.0"
+          terraform_wrapper: false
+      - name: README checks
+        run: |
+          mkdir -p /tmp/out
+          exec > >(tee /tmp/out/terraform.txt) 2>&1
+          set -x
+          terraform fmt -check -recursive
+          terraform init -no-color
+          terraform validate -no-color
+          terraform plan -no-color
+          terraform plan -no-color -var 'tags={Changed="yes"}'
+          terraform providers lock -no-color -platform=linux_amd64 -platform=windows_amd64 -platform=darwin_arm64
+          cp .terraform.lock.hcl /tmp/out/lock.hcl
+      - name: Startup script on a real Ubuntu host
+        run: |
+          exec > >(tee /tmp/out/host.txt) 2>&1
+          set -x
+          terraform plan -out=/tmp/p >/dev/null
+          terraform show -json /tmp/p | jq -r '.planned_values.root_module.resources[]|select(.address=="aws_instance.app").values.user_data' > /tmp/ud.yaml
+          head -1 /tmp/ud.yaml
+          cloud-init schema -c /tmp/ud.yaml || true
+          sudo python3 - <<'P'
+          import yaml, os
+          for f in yaml.safe_load(open('/tmp/ud.yaml'))['write_files']:
+              os.makedirs(os.path.dirname(f['path']), exist_ok=True)
+              open(f['path'], 'w').write(f['content'])
+              os.chmod(f['path'], int(f['permissions'], 8))
+          P
+          sudo apt-get install -y -q ufw >/dev/null
+          sudo /usr/local/sbin/bootstrap-intern-task-app
+          sleep 4
+          systemctl is-enabled intern-task-app; systemctl is-active intern-task-app
+          curl -sf localhost:8080/healthz
+          sudo ufw status verbose
+          python3 -m http.server 9999 >/dev/null 2>&1 &
+          docker run -d --name published -p 9998:8080 intern-task-app:local
+          sudo ip netns add ext
+          sudo ip link add v0 type veth peer name v1 netns ext
+          sudo ip addr add 10.99.0.1/24 dev v0; sudo ip link set v0 up
+          sudo ip netns exec ext ip addr add 10.99.0.2/24 dev v1; sudo ip netns exec ext ip link set v1 up
+          sleep 2
+          for p in 8080 9999 22 9998; do echo "port $p from outside: $(sudo ip netns exec ext curl -s -o /dev/null -m 4 -w '%{http_code}' http://10.99.0.1:$p/)"; done
+          sudo docker kill intern-task-app; sleep 9
+          systemctl is-active intern-task-app; curl -sf localhost:8080/healthz
+          sudo systemctl restart docker; sleep 9
+          systemctl is-active intern-task-app; curl -sf localhost:8080/healthz
+          sudo ufw --force disable
+      - name: Replacement test against a mock AWS API
+        run: |
+          exec > >(tee /tmp/out/replan.txt) 2>&1
+          rm -rf /tmp/mock; cp -r "$GITHUB_WORKSPACE" /tmp/mock; cd /tmp/mock/intern-task-terraform/terraform
+          rm -rf .terraform .terraform.lock.hcl
+          sed -i 's/version = "~> 6.0"/version = "6.0.0"/' versions.tf
+          pip install -q 'moto[server]'
+          moto_server -p 5555 >/tmp/out/moto.log 2>&1 &
+          sleep 5
+          cat > mock_override.tf <<'T'
+          provider "aws" {
+            endpoints {
+              ec2 = "http://127.0.0.1:5555"
+              sts = "http://127.0.0.1:5555"
+            }
+          }
+          T
+          show() { grep -E '^  # |^Plan|No changes|~ user_data|~ tags |forces|Error' || true; }
+          terraform init -no-color >/dev/null
+          set -x
+          terraform apply -no-color -auto-approve 2>&1 | tail -12
+          : "plan with nothing changed"
+          terraform plan -no-color 2>&1 | show
+          : "unrelated change"
+          terraform plan -no-color -var 'tags={Changed="yes"}' 2>&1 | show
+          : "user_data change"
+          terraform plan -no-color -var admin_user=other 2>&1 | show
+          : "same user_data change without ignore_changes"
+          sed -i 's/ignore_changes = \[user_data\]/ignore_changes = []/' main.tf
+          terraform plan -no-color -var admin_user=other 2>&1 | show
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform
+          path: /tmp/out
+
+  results:
+    needs: [app, terraform]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: results
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git switch --orphan verify-results
+          git add -f results
+          git commit -m "Verification output"
+          git push -f origin verify-results
