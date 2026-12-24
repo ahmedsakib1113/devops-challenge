@@ -131,7 +131,7 @@ jobs:
           set -x
           terraform apply -no-color -auto-approve 2>&1 | tail -12
           : "plan with nothing changed"
-          terraform plan -no-color 2>&1 | show
+          terraform plan -no-color 2>&1 | grep -E '^  # |^Plan|No changes|^ +[-+~] ' || true
           : "unrelated change"
           terraform plan -no-color -var 'tags={Changed="yes"}' 2>&1 | show
           : "user_data change"
